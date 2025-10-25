@@ -1,25 +1,49 @@
 import { db } from "@/configs/firebaseConfig";
-import { imagekit } from "@/lib/imagekit";
-import { replicate } from "@/lib/replicate";
-import { gemini } from "@/lib/openai";
 import { updateDoc, doc } from "firebase/firestore";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function POST(req:NextRequest){
+    const { docId } = await req.json();
+    if (!docId) {
+        return NextResponse.json({ error: 'docId is required.'}, { status: 400 });
+    }
+
     try {
-        const {imageUrl, imageToVideoPrompt, uid, docId } = await req.json();
-
-        console.log('Video generation request:', { imageUrl, imageToVideoPrompt, uid, docId });
-
-        // For now, return a mock video URL since Replicate is not configured
-        // In a real implementation, you would use Replicate or another video generation service
-        const mockVideoUrl = `https://sample-videos.com/zip/10/mp4/SampleVideo_1280x720_1mb.mp4`;
+        console.log('Video generation request received:', { docId });
         
-        console.log('Returning mock video URL:', mockVideoUrl);
+        // Mark video generation as processing in Firestore
+        await updateDoc(doc(db, "generations", docId), {
+            imageToVideoStatus: 'processing'
+        });
+
+        // NOTE: As there is no free, instantaneous text-to-video model available via a simple API call
+        // like the image one, we will simulate the video generation process.
+        // The prompt from Gemini (`imageToVideoPrompt`) would be used here with a real video API.
+
+        // Simulate a delay for the "video generation" process
+        await new Promise(resolve => setTimeout(resolve, 5000));
+
+        // Use a publicly accessible, stable mock video URL for demonstration
+        const mockVideoUrl = `https://sample-videos.com/video123/mp4/720/big_buck_bunny_720p_1mb.mp4`;
         
-        return NextResponse.json(mockVideoUrl);
-    } catch (error) {
-        console.error('Video generation error:', error);
+        // Update Firestore with the mock video URL and completed status
+        await updateDoc(doc(db, "generations", docId), {
+            videoUrl: mockVideoUrl,
+            imageToVideoStatus: 'completed'
+        });
+        
+        console.log('Mock video URL returned and saved:', mockVideoUrl);
+        
+        return NextResponse.json({ success: true, videoUrl: mockVideoUrl });
+
+    } catch (error: any) {
+        console.error('Video generation process error:', error);
+        // Update Firestore with failure status if an error occurs
+        await updateDoc(doc(db, "generations", docId), {
+            imageToVideoStatus: 'failed',
+            error: 'Video generation process failed.'
+        });
         return NextResponse.json({ error: 'Video generation failed' }, { status: 500 });
     }
 }
+

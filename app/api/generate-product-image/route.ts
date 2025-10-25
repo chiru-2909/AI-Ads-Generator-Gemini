@@ -1,139 +1,121 @@
-import { imagekit } from "@/lib/imagekit";
-import { gemini } from "@/lib/openai";
-import { updateDoc, collection, query, where, getDocs, setDoc, doc } from "firebase/firestore";
 import { db } from "@/configs/firebaseConfig";
+import { doc, updateDoc } from "firebase/firestore";
 import { NextRequest, NextResponse } from "next/server";
 
-const PROMPT =`Create a vibrant product showcase image featuring uploaded image in the center,surrounded by dynamic splashes of liquid or relevant
-materil Use a clean,colorfull backgroung to make the product stand out.Include subtle elements related to the product's flavor, ingredients,or theme floating around to add context and visual interset.
-Ensure the product is sharp and in focus,with motion and energy conveyed through the splash effects, Also give me image to video prompt for same in JSON format:{textToImage:'',imageToVideo:''}`
-
-const AVATAR_PROMPT=`Create a vibrant product showcase image featuring the
-uploaded product image being held naturally by the uploaded avatar
-image. Position the product clearly in the avataris hands,
-making it the focal point of the scene. Surround the product
-with dynamic splashes of liquid or relevant materials that complement
-the product. Use a clean, colorful background to make the product stand out.
-Add subtle floating elements related to the productis flavor, ingredients,
-or theme for extra context and visual interest. Ensure both the avatar and
-! product are sharp, well-lit, and in focus, while motion and energy are conveyed
-through the splash effects.Also give me image to video prompt for same
-lin JSON format: {textToImage:'', imageToVideo:''}`
-
-
-export async function POST(req:NextRequest) {
-    const formData= await req.formData();
-    const file = formData.get('file') as File;
-    const description=formData.get('description');
-    const size=formData?.get('size');
-    const userEmail=formData?.get('userEmail');
-    const avatar=formData?.get('avatar') as string;
-
-    // Mock user info since we're using mock data mode
-    const userInfo = {
-        credits: 100,
-        email: userEmail
-    };
-
-    //Save to Database (using mock data for now)
-    const docId = Date.now().toString();
-    console.log('Saving generation request:', {
-        docId,
-        userEmail,
-        status: 'pending',
-        description,
-        size
-    });
-    
-    
-
-
-    //Upload Product Image
-    const arrayBuffer = await file.arrayBuffer();
-    const base64File=Buffer.from(arrayBuffer).toString('base64')
-
-    let imagekitRef;
-    if (imagekit) {
-        imagekitRef = await imagekit.upload({
-            file:base64File,
-            fileName:Date.now()+".png",
-            isPublished:true
-        });
-        console.log(imagekitRef.url);
-    } else {
-        // Mock response when ImageKit is not available
-        imagekitRef = {
-            url: `data:image/png;base64,${base64File}`,
-            fileId: Date.now().toString()
-        };
-        console.log('ImageKit not configured, using base64 data URL');
-    }
-
- 
-
-
-    //Generate Product Image Prompt using Gemini
-    let json;
-    
-    if (gemini) {
-        try {
-            const model = gemini.getGenerativeModel({ model: "gemini-1.5-pro" });
-            
-            const prompt = avatar?.length > 2 ? AVATAR_PROMPT : PROMPT;
-            const imageData = {
-                inlineData: {
-                    data: base64File,
-                    mimeType: "image/png"
-                }
-            };
-
-            const result = await model.generateContent([
-                prompt,
-                imageData
-            ]);
-            
-            const response = await result.response;
-            const textOutput = response.text().trim();
-            
-            try {
-                json = JSON.parse(textOutput || '{}');
-            } catch (error) {
-                console.error('Error parsing JSON:', error);
-                return NextResponse.json({ error: 'Failed to parse AI response' }, { status: 500 });
-            }
-        } catch (error) {
-            console.error('Gemini API error:', error);
-            return NextResponse.json({ error: 'AI service unavailable' }, { status: 500 });
-        }
-    } else {
-        // Fallback when Gemini is not available
-        console.warn('Gemini API not configured, using default prompts');
-        json = {
-            textToImage: description || 'Create a vibrant product showcase image',
-            imageToVideo: 'Create a dynamic video showcasing the product with smooth camera movements'
-        };
-    }
-
-    // For now, we'll use the original image as the generated image
-    // In a real implementation, you would use a different image generation service
-    // or integrate with DALL-E, Midjourney, or other image generation APIs
-    
-    const uploadResult = imagekitRef; // Use the original uploaded image for now
-
-    //Update Doc (mock data for now)
-    console.log('Generation completed:', {
-        docId,
-        finalProductImageUrl: uploadResult?.url,
-        productImageUrl: imagekitRef.url,
-        status: 'completed',
-        imageToVideoPrompt: json?.imageToVideo
-    });
-
-    
-
-
-    return NextResponse.json(uploadResult?.url);
-
+// This is a mock ImageKit upload function. In a real application, you would
+// integrate the ImageKit SDK to upload the generated base64 image.
+async function uploadToImageKit(base64Image: string): Promise<{ url: string, fileId: string }> {
+    // For demonstration, we'll return a data URL which can be displayed directly.
+    console.log("Mocking ImageKit upload...");
+    const url = `data:image/png;base64,${base64Image}`;
+    return Promise.resolve({ url, fileId: `mock-${Date.now()}` });
 }
 
+export async function POST(req: NextRequest) {
+    const payload = await req.json();
+    const { base64File, description, size, docId } = payload;
+
+    const geminiKey = process.env.GEMINI_KEY;
+
+    // Immediately fail if the API key is not configured on the server
+    if (!geminiKey || geminiKey.includes('your')) {
+        await updateDoc(doc(db, "generations", docId), {
+            status: 'failed',
+            error: 'GEMINI_KEY is not configured on the server.',
+        });
+        return NextResponse.json({ error: "API key not configured." }, { status: 500 });
+    }
+
+    const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image-preview:generateContent?key=${geminiKey}`;
+
+    const PROMPT = `Based on the uploaded product image and the description "${description}", generate a professional, vibrant, and eye-catching advertisement image. The final ad should be in a size appropriate for ${size}. Also, create a short, creative prompt for generating an engaging video ad for this product. Return ONLY a valid JSON object with "textToImage" and "imageToVideo" keys.`;
+    
+    // First API Call: Get structured text (prompts)
+    const textGenBody = {
+        contents: [{
+            parts: [
+                { text: PROMPT },
+                { inlineData: { mimeType: "image/png", data: base64File } }
+            ]
+        }],
+        generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: {
+                type: "OBJECT",
+                properties: {
+                    "textToImage": { "type": "STRING" },
+                    "imageToVideo": { "type": "STRING" }
+                }
+            }
+        }
+    };
+    
+    try {
+        await updateDoc(doc(db, "generations", docId), { status: 'processing' });
+
+        // Step 1: Generate the prompts for image and video
+        const textResponse = await fetch(API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(textGenBody)
+        });
+
+        if (!textResponse.ok) {
+            const error = await textResponse.json();
+            console.error('Gemini Text Gen Error:', error);
+            throw new Error(`Gemini text generation failed: ${error.error?.message || textResponse.statusText}`);
+        }
+
+        const textResult = await textResponse.json();
+        const jsonText = textResult.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!jsonText) throw new Error("Invalid text response from Gemini API.");
+
+        const { textToImage, imageToVideo } = JSON.parse(jsonText);
+
+        // Step 2: Generate the actual image using the prompt from Step 1
+        const imageGenBody = {
+            contents: [{ parts: [{ text: `Generate an image based on this description: ${textToImage}` }] }],
+            generationConfig: { responseModalities: ['IMAGE'] }
+        };
+
+        const imageGenResponse = await fetch(API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(imageGenBody)
+        });
+
+        if (!imageGenResponse.ok) {
+            const error = await imageGenResponse.json();
+            console.error('Gemini Image Gen Error:', error);
+            throw new Error(`Gemini image generation failed: ${error.error?.message || imageGenResponse.statusText}`);
+        }
+
+        const imageResult = await imageGenResponse.json();
+        const generatedImageBase64 = imageResult?.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData)?.inlineData?.data;
+
+        if (!generatedImageBase64) {
+             throw new Error("No image data found in Gemini response.");
+        }
+
+        // Step 3: "Upload" the generated image to get a URL
+        const uploadResult = await uploadToImageKit(generatedImageBase64);
+
+        // Step 4: Update Firestore with the final results
+        await updateDoc(doc(db, "generations", docId), {
+            finalProductImageUrl: uploadResult.url,
+            status: 'completed',
+            imageToVideoPrompt: imageToVideo
+        });
+
+        return NextResponse.json({ success: true, imageUrl: uploadResult.url });
+
+    } catch (error: any) {
+        console.error("Error in generation process:", error);
+        await updateDoc(doc(db, "generations", docId), {
+            status: 'failed',
+            error: error.message || 'An unknown error occurred during generation.',
+        });
+        return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+}
 

@@ -1,11 +1,10 @@
 "use client"
-import React, { useEffect } from 'react'
-import { useAuthContext } from '../provider';
+import React from 'react'
+import { useAuthContext } from '@/app/provider';
 import { useRouter } from 'next/navigation';
-import { SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
-import axios from "axios";
-import AppHeader from '../_components/AppHeader';
-import { AppSidebar } from '../_components/AppSidebar';
+import { SidebarProvider } from '@/components/ui/sidebar';
+import AppHeader from '@/app/_components/AppHeader';
+import { AppSidebar } from '@/app/_components/AppSidebar';
 
 function DashboardProvider({
     children,
@@ -13,40 +12,41 @@ function DashboardProvider({
     children: React.ReactNode;
 }>) {
 
-    const user = useAuthContext();
+    const { user } = useAuthContext();
     const router = useRouter();
 
-    useEffect(() => {
-        if (!user?.user) {
-            router.replace('/login')
-            return
+    React.useEffect(() => {
+        // Wait until the auth state is ready before checking the user
+        if (user === undefined) return;
+        if (!user) {
+            router.replace('/login');
         }
+    }, [user, router])
 
-        user?.user && checkUser()
-
-    }, [user])
-
-
-    const checkUser = async () => {
-        const result = await axios.post('/api/user', {
-            userName: user?.user?.displayName,
-            userEmail: user?.user?.email
-        });
-        console.log(user);
+    // While auth is not ready, show a loading state
+    if (user === undefined) {
+         return (
+            <div className="flex items-center justify-center min-h-screen">
+                <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-primary"></div>
+            </div>
+        );
     }
 
+    // If ready and no user, the effect will redirect, but we can return null to avoid flicker
+    if (!user) {
+        return null;
+    }
 
     return (
         <SidebarProvider>
             <AppSidebar />
             <main className='w-full'>
                 <AppHeader />
-                {/* <SidebarTrigger /> */}
                 <div className='p-10'>{children}</div>
             </main>
         </SidebarProvider>
-
     )
 }
 
 export default DashboardProvider
+
